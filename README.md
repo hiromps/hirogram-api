@@ -1,29 +1,29 @@
 # Hirogram-API
 
-A TypeScript client for Instagram's private (mobile-app) API — device-fingerprinted, request-signed, and session-persisting.
+Instagramの非公開API(スマホアプリが使っているAPI)をTypeScriptから叩くためのクライアントです。デバイス指紋の生成、リクエスト署名、セッションの永続化までを面倒みます。
 
-## Scope
+## できること・できないこと
 
-This package covers **authenticated operations on Instagram accounts you control**: profile editing, posting (photo/video/story/album), direct messages, the follow graph, comments, insights, and hashtag search. It is not a public-data scraper and it is not a bulk-automation toolkit.
+このパッケージがカバーするのは**自分が管理しているInstagramアカウントに対する、認証済み操作**です。プロフィール編集、投稿(写真・動画・ストーリー・アルバム)、DM、フォロー/フォロワー、コメント、インサイト、ハッシュタグ検索。第三者アカウントの公開データを大量に収集するスクレイパーではなく、大量フォロー・大量DM送信のための自動化ツールでもありません。
 
-Non-goals, carried over deliberately from the project this was extracted from:
+抽出元のプロジェクトから意図的に引き継いでいる非対応方針:
 
-- No bulk/mass follow, like, comment, or DM sending. Every write method takes exactly one target.
-- No CAPTCHA-solving, checkpoint-bypassing, or rate-limit-evasion features.
-- Responses are always mapped into typed shapes — this package never hands back raw, undocumented Instagram JSON.
-- Failures always normalize to a single `InstagramApiError` type with a stable `code`.
+- 大量フォロー・大量いいね・大量コメント・大量DM送信はしません。書き込み系のメソッドは必ず1件ずつしか受け付けません。
+- CAPTCHA突破・チェックポイント回避・レート制限の迂回といった機能は持ちません。
+- 上流(Instagram)の生レスポンスをそのまま返すことはありません。必ず型付きの形へマッピングしてから返します。
+- 失敗は必ず1種類の `InstagramApiError`(安定した `code` 付き)に正規化されます。
 
-Automating an Instagram account against undocumented, unofficial APIs carries real risk of the account being challenged, rate-limited, or disabled. This package makes the mechanics of that automation reliable; it does not make the automation itself safe. Use it in accordance with Instagram's Terms of Service and at your own risk.
+非公開・非公式のAPIを相手に自動化を行う以上、アカウントがチャレンジ(本人確認)を要求されたり、レート制限を受けたり、最悪停止させられたりするリスクは常にあります。このパッケージが保証するのは「自動化の仕組みが壊れずに動くこと」であって、「その自動化行為自体が安全であること」ではありません。Instagramの利用規約を踏まえたうえで、自己責任で使ってください。
 
-## Install
+## インストール
 
 ```bash
 npm install hirogram-api
 ```
 
-Node.js 20+ is required. `sharp` (used to transcode non-JPEG images before upload) pulls in a native prebuilt binary, so install size is larger than a pure-JS package.
+Node.js 20以上が必要です。アップロード前の画像変換に `sharp` を使っているため、ネイティブのビルド済みバイナリが一緒に入ります。純粋なJSだけのパッケージよりインストールサイズは大きくなります。
 
-## Quick start
+## クイックスタート
 
 ```ts
 import { resolveInstagramContext, createHirogramClient } from "hirogram-api";
@@ -32,11 +32,11 @@ import { createInMemorySessionStore } from "hirogram-api/stores/memory";
 const sessionStore = createInMemorySessionStore();
 
 const session = await resolveInstagramContext({
-  accountKey: "my-account-1",       // any stable string you choose
+  accountKey: "my-account-1",       // 自分で決める任意の固定文字列
   username: "the_instagram_username",
   sessionStore,
-  deviceSeed: process.env.DEVICE_SEED_SECRET!, // see "Device fingerprint" below
-  proxy: process.env.RESIDENTIAL_PROXY_URL      // recommended — see "Proxying"
+  deviceSeed: process.env.DEVICE_SEED_SECRET!, // 詳しくは下記「デバイス指紋」を参照
+  proxy: process.env.RESIDENTIAL_PROXY_URL      // 推奨。下記「プロキシ」を参照
 });
 
 const client = createHirogramClient(session);
@@ -45,7 +45,7 @@ const profile = await client.getUserByUsername("instagram");
 console.log(profile.followerCount);
 ```
 
-The first call for a given `accountKey` has no session yet — one is derived deterministically from `deviceSeed` + `accountKey` + `username`. To actually authenticate, log in first:
+ある `accountKey` に対して初めて呼び出したときはまだセッションが無い状態です。その場合は `deviceSeed` + `accountKey` + `username` から決定的に(毎回同じ値が)導出されます。実際にInstagramへログインするには、先にログイン処理を行います:
 
 ```ts
 import { createInstagramSession, ChallengeRequiredError } from "hirogram-api";
@@ -61,15 +61,15 @@ try {
   await sessionStore.save("my-account-1", login.state);
 } catch (error) {
   if (error instanceof ChallengeRequiredError) {
-    // Instagram wants additional verification — see "Login, 2FA and challenges" below.
+    // Instagram側が追加の本人確認を要求してきた場合。下記「ログイン・2段階認証・本人確認」を参照
   }
   throw error;
 }
 ```
 
-## Persisting sessions in production
+## 本番環境でのセッション永続化
 
-`createInMemorySessionStore()` loses everything on process restart — fine for local development and tests, not for a real deployment. Implement the `SessionStore` interface against your own storage:
+`createInMemorySessionStore()` はプロセスを再起動すると中身が消えます。ローカル開発やテストには十分ですが、本番運用には向きません。自前のストレージに対して `SessionStore` インターフェースを実装してください:
 
 ```ts
 import type { SessionStore } from "hirogram-api";
@@ -85,28 +85,28 @@ const sessionStore: SessionStore = {
 };
 ```
 
-Instagram rotates credentials (a refreshed bearer token, a new "www-claim") on ordinary responses, not just at login — `save` can be called after almost any request, so it should be cheap and reliable.
+Instagramはログイン時だけでなく、通常のレスポンスの中でも認証情報(アクセストークンの更新、"www-claim"の再発行など)を更新してきます。つまり `save` はほぼどのリクエストの後でも呼ばれ得るので、軽量かつ確実に動く実装にしておいてください。
 
-`ChallengeStore` follows the same pattern for in-flight login verification challenges — see its type definition for the shape.
+ログイン確認待ちの状態を扱う `ChallengeStore` も同じ考え方です。形については型定義を参照してください。
 
-## Device fingerprint
+## デバイス指紋について(重要)
 
-**Do not modify `src/private/constants.ts` or `src/private/device.ts`.**
+**`src/private/constants.ts` と `src/private/device.ts` の値は絶対に変更しないでください。**
 
-These values are transcribed from real Instagram Android app behavior so that Instagram sees a consistent client fingerprint. Changing them — even values that look cosmetic — makes Instagram treat the caller as a different app or device, which raises a verification challenge on the account.
+これらの値は実際のInstagram Androidアプリの挙動を写し取ったもので、Instagram側に一貫したクライアントの見え方をさせるためのものです。一見どうでもよさそうな値でも変更すると、Instagramはそれを別のアプリ・別の端末として扱い、アカウントに本人確認(チャレンジ)を要求してきます。
 
-The `deviceSeed` you pass to `resolveInstagramContext` / `createInstagramSession` derives a stable, per-account device fingerprint (UUID, phone ID, Android device ID, etc). **This secret must never change once accounts exist** — Instagram treats a changed fingerprint as "same account, new phone" and challenges the login. Its only purpose is recoverability: if a stored session is ever lost, the same seed regenerates byte-identical device identifiers instead of presenting Instagram with a brand-new device.
+`resolveInstagramContext` / `createInstagramSession` に渡す `deviceSeed` は、アカウントごとに安定したデバイス指紋(UUID・phone ID・Android device IDなど)を導出するための種です。**このシークレットは、一度アカウントを作った後は絶対に変更しないでください。** Instagramは指紋が変わると「同じアカウントなのに新しい端末が現れた」と解釈し、ログインにチャレンジを課してきます。この仕組みの目的はあくまで「復元可能にすること」で、保存していたセッションを万一失っても、同じシードから同じ端末識別子を再生成できるため、Instagramに新しい端末として見せずに済みます。
 
-## Proxying
+## プロキシについて
 
-Instagram treats a change of source IP as a suspicious login. If you operate more than one account, pin each account to one stable residential proxy (`proxy` on `resolveInstagramContext`/`createInstagramSession`) rather than rotating IPs or sharing a datacenter IP across accounts.
+Instagramは接続元IPアドレスの変化を「怪しいログイン」として扱います。複数アカウントを運用する場合は、IPをローテーションしたりデータセンターIPを複数アカウントで使い回したりせず、1アカウントにつき1つの安定したレジデンシャルプロキシを固定で割り当ててください(`resolveInstagramContext`/`createInstagramSession` の `proxy` オプション)。
 
-## Login, 2FA, and challenges
+## ログイン・2段階認証・本人確認(チャレンジ)
 
-`createInstagramSession` can throw:
+`createInstagramSession` は以下の例外を投げることがあります:
 
-- A plain `InstagramApiError` with `code: "UNAUTHORIZED"` when two-factor is required and no `verificationCode` was supplied — pass the code the user received on a retried call.
-- `ChallengeRequiredError` (extends `InstagramApiError`) when Instagram wants additional verification. It carries `.challengePath` and `.session` — persist both (typically via a `ChallengeStore`) and drive the challenge with `inspectChallenge` → `sendChallengeCode` → `completeChallenge` from the package root.
+- 2段階認証が必要なのに `verificationCode` を渡していない場合、`code: "UNAUTHORIZED"` を持つ通常の `InstagramApiError`。ユーザーが受け取ったコードを渡して再度呼び出してください。
+- Instagram側が追加の本人確認を要求してきた場合、`ChallengeRequiredError`(`InstagramApiError` を継承)。`.challengePath` と `.session` を持っているので、この2つを(通常は `ChallengeStore` 経由で)保存し、パッケージ本体が提供する `inspectChallenge` → `sendChallengeCode` → `completeChallenge` の順で本人確認を進めてください。
 
 ```ts
 import { inspectChallenge, sendChallengeCode, completeChallenge } from "hirogram-api";
@@ -114,7 +114,7 @@ import { createInMemoryChallengeStore } from "hirogram-api/stores/memory";
 
 const challengeStore = createInMemoryChallengeStore();
 
-// after catching ChallengeRequiredError:
+// ChallengeRequiredError を catch した後:
 const challengeId = await challengeStore.create({
   accountKey: "my-account-1",
   username: "the_instagram_username",
@@ -124,7 +124,7 @@ const challengeId = await challengeStore.create({
 });
 
 const state = await inspectChallenge({ challengeStore, accountKey: "my-account-1", challengeId });
-// state.methods tells you which delivery methods ("email" | "sms") are offered
+// state.methods に、選べる確認方法("email" | "sms")が入っている
 
 await sendChallengeCode({ challengeStore, accountKey: "my-account-1", challengeId, method: "email" });
 
@@ -132,27 +132,27 @@ const completion = await completeChallenge({
   challengeStore,
   accountKey: "my-account-1",
   challengeId,
-  code: "123456" // from the email/SMS
+  code: "123456" // メールやSMSに届いたコード
 });
 
 await sessionStore.save("my-account-1", completion.session);
 ```
 
-## Error handling
+## エラーハンドリング
 
-Every failure is an `InstagramApiError` (extends `Error`) with:
+すべての失敗は `InstagramApiError`(`Error` を継承)として表現され、以下を持ちます:
 
-- `code` — a stable `InstagramErrorCode` (`"UNAUTHORIZED"`, `"RATE_LIMITED"`, `"FORBIDDEN"`, etc). Branch on this, not on `message`.
-- `status` — the HTTP status Instagram (or this package) associated with the failure.
-- `retryable` — whether retrying the same request might succeed.
-- `message` — a human-readable Japanese description, carried over from the source project. Catch the error and supply your own copy if you need a different language.
+- `code` — 安定した `InstagramErrorCode`(`"UNAUTHORIZED"`、`"RATE_LIMITED"`、`"FORBIDDEN"` など)。分岐はこちらで行ってください。`message` の文字列で分岐しないこと。
+- `status` — Instagram(または本パッケージ)がその失敗に紐づけたHTTPステータス。
+- `retryable` — 同じリクエストをリトライすれば成功する可能性があるかどうか。
+- `message` — 抽出元プロジェクトからそのまま引き継いだ、人間向けの日本語の説明文。別の言語で表示したい場合は、エラーを catch して `code` を見て自前の文言を出してください。
 
-## What's not included
+## 含まれていないもの
 
-- `client.impl` migration flags, `canAutoReplyProceed`, and other business rules specific to the project this was extracted from — those belong in your application, not this package.
-- Progress reporting for `getAllUserPosts` is a plain callback (`onProgress`) instead of a persisted, poll-able job — build that layer yourself if you need it across separate requests/processes.
-- Public-data scraping (arbitrary users' full post history without following them, hashtag research at scale, etc). Use a dedicated public-data provider for that; this package only covers the authenticated private API.
+- `client.impl` の移行フラグ、`canAutoReplyProceed` など、抽出元プロジェクト固有のビジネスルール。これらはアプリ側で実装すべきもので、本パッケージの責務ではありません。
+- `getAllUserPosts` の進捗報告は、永続化されてポーリング可能なジョブではなく、単純な `onProgress` コールバックです。複数のリクエスト・プロセスをまたいで進捗を追いたい場合は、その仕組みは自前で構築してください。
+- 公開データの大規模収集(フォローしていない任意ユーザーの全投稿取得、大規模なハッシュタグリサーチなど)。そうした用途には専用の公開データ提供サービスを使ってください。本パッケージがカバーするのは、あくまで認証済みの非公開APIだけです。
 
-## License
+## ライセンス
 
-MIT — see [LICENSE](./LICENSE).
+MIT — [LICENSE](./LICENSE) を参照してください。
