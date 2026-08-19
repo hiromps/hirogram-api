@@ -22,6 +22,18 @@ export type PendingChallengeContext = {
   devicePreset?: "android" | "ios";
   language?: string;
   timezone?: string;
+  /**
+   * What kind of pending verification this record is. Absent on records
+   * written before the two-factor flow existed, which are all challenges.
+   * The challenge and two-factor drivers guard on this so an id of the wrong
+   * kind cannot be driven through the other flow.
+   */
+  kind?: "challenge" | "two_factor";
+  /** Present only when kind === "two_factor". */
+  twoFactor?: {
+    identifier: string;
+    obfuscatedPhone: string | null;
+  };
 };
 
 export type PendingChallenge = {
@@ -66,5 +78,13 @@ export interface ChallengeStore {
   load(accountKey: string, challengeId: string): Promise<PendingChallenge | null>;
   /** Persist session changes Instagram made during the challenge. */
   updateSession(challengeId: string, session: IgSessionState): Promise<void>;
+  /**
+   * Persist a context change without creating a new record. Optional: only the
+   * SMS two-factor flow uses it, to keep a rotated `two_factor_identifier`
+   * (see {@link import("../two-factor.js").sendTwoFactorSms}). A store that
+   * does not implement it simply cannot persist that rare rotation; the resend
+   * still texts a fresh code.
+   */
+  updateContext?(challengeId: string, context: PendingChallengeContext): Promise<void>;
   delete(accountKey: string, challengeId: string): Promise<void>;
 }

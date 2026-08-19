@@ -50,8 +50,9 @@ export {
 export { resolveInstagramContext } from "./context.js";
 export type { InstagramContext, ResolveInstagramContextParams } from "./context.js";
 
-export { ChallengeRequiredError, createInstagramSession } from "./login.js";
+export { ChallengeRequiredError, TwoFactorSmsRequiredError, createInstagramSession } from "./login.js";
 export type { CreateInstagramSessionParams, CreateInstagramSessionResult } from "./login.js";
+export type { TwoFactorInfo, TwoFactorMethod } from "./private/login.js";
 
 export { completeChallenge, inspectChallenge, sendChallengeCode } from "./challenge.js";
 export type {
@@ -61,6 +62,13 @@ export type {
   ChallengeState,
   SendCodeOutcome
 } from "./challenge.js";
+
+export {
+  completeTwoFactorLogin,
+  sendTwoFactorSms,
+  TWO_FACTOR_SENTINEL_PATH
+} from "./two-factor.js";
+export type { TwoFactorCompletion, TwoFactorParams } from "./two-factor.js";
 
 export { createHirogramClient } from "./client.js";
 export type {

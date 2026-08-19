@@ -1,6 +1,7 @@
 export type InstagramErrorCode =
   | "INVALID_INPUT"
   | "UNAUTHORIZED"
+  | "TWO_FACTOR_REQUIRED"
   | "FORBIDDEN"
   | "NOT_FOUND"
   | "RATE_LIMITED"
@@ -13,6 +14,7 @@ export type InstagramErrorCode =
 const messages: Record<InstagramErrorCode, string> = {
   INVALID_INPUT: "入力されたユーザー名が正しくありません。",
   UNAUTHORIZED: "Instagramセッションが無効です。セッションを再作成してください。",
+  TWO_FACTOR_REQUIRED: "Instagramが確認コードの入力を求めています。",
   FORBIDDEN: "Instagram側で追加確認が必要です。Instagram公式アプリを確認してください。",
   NOT_FOUND: "指定されたユーザーが見つかりませんでした。",
   RATE_LIMITED: "Instagram側またはこのクライアントのリクエスト上限に達しました。時間を空けて再度お試しください。",

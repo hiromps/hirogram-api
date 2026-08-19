@@ -68,6 +68,10 @@ export function createInMemoryChallengeStore(): ChallengeStore {
       const challenge = challenges.get(challengeId);
       if (challenge) challenge.session = session;
     },
+    async updateContext(challengeId, context) {
+      const challenge = challenges.get(challengeId);
+      if (challenge) challenge.context = context;
+    },
     async delete(accountKey, challengeId) {
       const challenge = challenges.get(challengeId);
       if (challenge && challenge.accountKey === accountKey) challenges.delete(challengeId);

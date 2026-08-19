@@ -37,6 +37,10 @@ export const MESSAGES = {
     "1. Instagramアプリ → 設定 → アカウントセンター → パスワードとセキュリティ → 二段階認証\n" +
     "2. 「認証アプリ」を追加（Google Authenticator / Authy 等をインストール）\n" +
     "3. 表示される6桁のコードをこの画面の「確認コード」欄に入力",
+  smsVerification:
+    "Instagramによる本人確認が必要です。二段階認証を設定していなくても、見慣れないログインに対して求められることがあります。登録済みの電話番号に届いた確認コードを入力してください。",
+  twoFactorUnsupported:
+    "Instagramが本人確認を求めていますが、この確認方式には対応していません。Instagram公式アプリから一度ログインして確認を完了させてから、再度お試しください。",
   ipBlocked:
     "サーバーのIPアドレスがInstagramにブロックされています。プロキシを設定して別のIPから接続するか、24時間ほど待ってIPブロックが解除されるのを待ってください。",
   challengeRequired:
@@ -152,12 +156,14 @@ export function mapIgError(status: number, body: unknown): InstagramApiError {
     return fail("FORBIDDEN", 403, MESSAGES.consentRequired);
   }
 
+  // Fallback for two-factor bodies whose two_factor_info the login flow could
+  // not parse — the structured path in login.ts branches before reaching here.
   if (
     parsed.two_factor_required === true ||
     text.includes("two_factor") ||
     text.includes("two-factor")
   ) {
-    return fail("UNAUTHORIZED", 401, MESSAGES.twoFactor);
+    return fail("TWO_FACTOR_REQUIRED", 401, MESSAGES.twoFactor);
   }
 
   if (text.includes("bad_password") || text.includes("incorrect password")) {

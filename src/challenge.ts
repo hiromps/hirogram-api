@@ -40,7 +40,10 @@ async function withPending<T>(
 ): Promise<T> {
   const pending = await challengeStore.load(accountKey, challengeId);
 
-  if (!pending) {
+  // Reject an SMS two-factor record: it shares the store but not the flow, and
+  // driving it here would call challenge/… APIs with the "two_factor" sentinel
+  // path. An id of the wrong kind reads as "not found".
+  if (!pending || pending.context.kind === "two_factor") {
     throw new Error("本人確認の有効期限が切れました。もう一度ログインからやり直してください。");
   }
 

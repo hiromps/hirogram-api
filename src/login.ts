@@ -1,10 +1,10 @@
 import type { DevicePreset } from "./private/constants.js";
 import { deriveDeviceFingerprint } from "./private/device.js";
-import { ChallengeRequiredError, loginWithPassword } from "./private/login.js";
+import { ChallengeRequiredError, TwoFactorSmsRequiredError, loginWithPassword } from "./private/login.js";
 import { createSessionState, getSessionId, isAuthenticated, type IgSessionState } from "./private/session.js";
 import { timezoneToOffsetSeconds } from "./private/timezone.js";
 
-export { ChallengeRequiredError };
+export { ChallengeRequiredError, TwoFactorSmsRequiredError };
 
 /**
  * Password login against Instagram, producing a fresh session.
@@ -18,6 +18,13 @@ export { ChallengeRequiredError };
  * verification; catch it, persist `error.session` and `error.challengePath`
  * (typically via a {@link import("./stores/types.js").ChallengeStore}), and
  * drive the challenge to completion with the functions in `./challenge.js`.
+ *
+ * Throws {@link TwoFactorSmsRequiredError} when Instagram forces an SMS code
+ * to the registered phone — which it does even for accounts without 2FA when
+ * the login looks unfamiliar. Catch it, persist `error.session` and
+ * `error.info` (with `context.kind = "two_factor"`), and drive it with the
+ * functions in `./two-factor.js`. Authenticator-app 2FA stays inline: pass
+ * `verificationCode` and it completes in this call.
  */
 export type CreateInstagramSessionParams = {
   /** Same opaque key you will later pass as `accountKey` to {@link import("./context.js").resolveInstagramContext}. */

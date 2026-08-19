@@ -88,10 +88,59 @@ function loggedInUser(payload: unknown): Payload | null {
   return user.pk !== undefined || user.username !== undefined ? user : null;
 }
 
-function twoFactorIdentifier(payload: unknown): string | null {
+/** aiograpi reads these flags leniently — bool / int / "1" / "true" all count. */
+function asLooseBool(value: unknown): boolean {
+  if (typeof value === "boolean") return value;
+  if (typeof value === "number") return value !== 0;
+  if (typeof value === "string") return value === "1" || value.toLowerCase() === "true";
+  return false;
+}
+
+export type TwoFactorInfo = {
+  identifier: string;
+  totpOn: boolean;
+  smsOn: boolean;
+  whatsappOn: boolean;
+  obfuscatedPhone: string | null;
+  smsNotAllowedReason: string | null;
+};
+
+/**
+ * Read the two_factor_info block of a login rejection.
+ *
+ * The method flags decide what the caller is told to do: totp means a code the
+ * user can generate any time, sms means Instagram texted their registered
+ * phone — which it does even for accounts that never enabled two-factor auth,
+ * when the login looks unfamiliar. Without the identifier the second step
+ * cannot be made at all, so that case reads as "not a two-factor response".
+ */
+function parseTwoFactorInfo(payload: unknown): TwoFactorInfo | null {
   const info = asRecord(asRecord(payload).two_factor_info);
   const identifier = info.two_factor_identifier;
-  return typeof identifier === "string" && identifier ? identifier : null;
+  if (typeof identifier !== "string" || !identifier) return null;
+
+  return {
+    identifier,
+    totpOn: asLooseBool(info.totp_two_factor_on),
+    smsOn: asLooseBool(info.sms_two_factor_on),
+    whatsappOn: asLooseBool(info.whatsapp_two_factor_on),
+    obfuscatedPhone:
+      typeof info.obfuscated_phone_number === "string" && info.obfuscated_phone_number
+        ? info.obfuscated_phone_number
+        : null,
+    smsNotAllowedReason:
+      typeof info.sms_not_allowed_reason === "string" && info.sms_not_allowed_reason
+        ? info.sms_not_allowed_reason
+        : null
+  };
+}
+
+/** 1 = SMS to the registered phone, 3 = authenticator app. */
+export type TwoFactorMethod = "1" | "3";
+
+function chooseVerificationMethod(info: TwoFactorInfo): TwoFactorMethod {
+  // aiograpi's reading of the flags: SMS only when TOTP is not available.
+  return info.smsOn && !info.totpOn ? "1" : "3";
 }
 
 export type LoginResult = {
@@ -120,6 +169,34 @@ export class ChallengeRequiredError extends InstagramApiError {
     });
     this.name = "ChallengeRequiredError";
     this.challengePath = challengePath;
+    this.session = session;
+  }
+}
+
+/**
+ * Instagram wants an SMS code sent to the registered phone before it will hand
+ * over a session — issued even for accounts that never enabled two-factor
+ * auth, when the login looks unfamiliar.
+ *
+ * Like a challenge, the code is bound to this attempt's identifier *and* the
+ * device that made it, so both have to survive to the completion request. A
+ * fresh login attempt would invalidate the code the user is waiting for.
+ * Catch it, persist `error.session` and `error.info`, and drive it to
+ * completion with the functions in `./two-factor.js`.
+ */
+export class TwoFactorSmsRequiredError extends InstagramApiError {
+  readonly info: TwoFactorInfo;
+  readonly session: IgSessionState;
+
+  constructor(info: TwoFactorInfo, session: IgSessionState) {
+    super({
+      code: "TWO_FACTOR_REQUIRED",
+      status: 401,
+      retryable: false,
+      message: MESSAGES.smsVerification
+    });
+    this.name = "TwoFactorSmsRequiredError";
+    this.info = info;
     this.session = session;
   }
 }
@@ -191,23 +268,50 @@ export async function loginWithPassword(params: {
     return toResult(context, user);
   }
 
-  const identifier = twoFactorIdentifier(payload);
+  const twoFactor = parseTwoFactorInfo(payload);
 
-  if (identifier) {
-    if (!verificationCode?.trim()) {
+  if (twoFactor) {
+    if (verificationCode?.trim()) {
+      return completeTwoFactor({
+        username,
+        verificationCode: verificationCode.trim(),
+        identifier: twoFactor.identifier,
+        method: chooseVerificationMethod(twoFactor),
+        context
+      });
+    }
+
+    if (twoFactor.totpOn) {
+      // User-enabled 2FA: the code comes from an authenticator app and can be
+      // generated at any moment, so the inline contract (resubmit the
+      // credentials together with the code) still works.
       throw new InstagramApiError({
-        code: "UNAUTHORIZED",
+        code: "TWO_FACTOR_REQUIRED",
         status: 401,
         retryable: false,
         message: MESSAGES.twoFactor
       });
     }
 
-    return completeTwoFactor({
-      username,
-      verificationCode: verificationCode.trim(),
-      identifier,
-      context
+    if (twoFactor.smsOn) {
+      // Forced SMS verification — the account may have no 2FA at all. The code
+      // Instagram just texted is bound to this attempt's identifier, so the
+      // caller has to persist the state and continue; retrying the login would
+      // only invalidate it.
+      throw new TwoFactorSmsRequiredError(twoFactor, context.session);
+    }
+
+    // Neither a TOTP app nor SMS is available (e.g. WhatsApp-only, or SMS is
+    // disallowed for this account). Nothing this flow can complete.
+    console.error(
+      `[hirogram-api] two_factor 完了不能 totp=${twoFactor.totpOn} sms=${twoFactor.smsOn} ` +
+        `whatsapp=${twoFactor.whatsappOn} reason=${twoFactor.smsNotAllowedReason ?? "(無し)"}`
+    );
+    throw new InstagramApiError({
+      code: "FORBIDDEN",
+      status: 403,
+      retryable: false,
+      message: MESSAGES.twoFactorUnsupported
     });
   }
 
@@ -239,40 +343,80 @@ export async function loginWithPassword(params: {
   throw mapIgError(failureStatus(payload) ?? 400, payload);
 }
 
-async function completeTwoFactor(params: {
+/** Instagram phrases a wrong 2FA code as a message rather than an error code. */
+function isWrongCodeBody(payload: unknown): boolean {
+  const record = asRecord(payload);
+  if (record.status !== "fail") return false;
+
+  const message = typeof record.message === "string" ? record.message : "";
+  const errorType = typeof record.error_type === "string" ? record.error_type : "";
+
+  return (
+    /code_invalid|invalid_verification_code|invalid_code/i.test(errorType) ||
+    /check the code|コード|incorrect|invalid/i.test(message)
+  );
+}
+
+export async function completeTwoFactor(params: {
   username: string;
   verificationCode: string;
   identifier: string;
+  method: TwoFactorMethod;
   context: IgRequestContext;
 }): Promise<LoginResult> {
-  const { username, verificationCode, identifier, context } = params;
+  const { username, verificationCode, identifier, method, context } = params;
 
-  const payload = await igRequest(
-    {
-      path: "accounts/two_factor_login/",
-      method: "POST",
-      skipDefaultData: true,
-      allowFailureBody: true,
-      data: {
-        verification_code: verificationCode,
-        phone_id: context.session.device.phoneId,
-        _csrftoken: context.session.cookies.csrftoken ?? "",
-        two_factor_identifier: identifier,
-        username,
-        trust_this_device: "0",
-        guid: context.session.device.uuid,
-        device_id: context.session.device.androidDeviceId,
-        waterfall_id: randomUUID(),
-        // 3 = authenticator app. The "tap to approve" method issues no code and
-        // cannot be completed from here; ig-errors explains that to the caller.
-        verification_method: "3"
-      }
-    },
-    context
-  );
+  const attempt = (verificationMethod: TwoFactorMethod) =>
+    igRequest(
+      {
+        path: "accounts/two_factor_login/",
+        method: "POST",
+        skipDefaultData: true,
+        allowFailureBody: true,
+        data: {
+          verification_code: verificationCode,
+          phone_id: context.session.device.phoneId,
+          _csrftoken: context.session.cookies.csrftoken ?? "",
+          two_factor_identifier: identifier,
+          username,
+          trust_this_device: "0",
+          guid: context.session.device.uuid,
+          device_id: context.session.device.androidDeviceId,
+          waterfall_id: randomUUID(),
+          // 1 = SMS, 3 = authenticator app. The "tap to approve" method issues
+          // no code and cannot be completed from here; ig-errors explains that
+          // to the caller.
+          verification_method: verificationMethod
+        }
+      },
+      context
+    );
 
-  const user = loggedInUser(payload);
+  let payload = await attempt(method);
+  let user = loggedInUser(payload);
+
+  // The SMS method value ("1") is cross-library knowledge, not transcribed
+  // from aiograpi — which sends "3" unconditionally, even for SMS codes. If
+  // Instagram rejected the method itself rather than the code, retry once the
+  // aiograpi way before giving up.
+  if (!user && method === "1" && !isWrongCodeBody(payload)) {
+    console.error(
+      "[hirogram-api] two_factor_login method=1 が拒否されました。method=3 で再試行します。"
+    );
+    payload = await attempt("3");
+    user = loggedInUser(payload);
+  }
+
   if (!user) {
+    if (isWrongCodeBody(payload)) {
+      // Leaves the pending state (if any) intact — the user just retypes.
+      throw new InstagramApiError({
+        code: "UNAUTHORIZED",
+        status: 401,
+        retryable: false,
+        message: "確認コードが正しくありません。届いたコードを確認して、もう一度入力してください。"
+      });
+    }
     throw mapIgError(failureStatus(payload) ?? 400, payload);
   }
 
@@ -280,4 +424,53 @@ async function completeTwoFactor(params: {
   return toResult(context, user);
 }
 
-export const __testing = { loggedInUser, twoFactorIdentifier, harvestResponse };
+/**
+ * Ask Instagram to (re)send the SMS for a pending two-factor login.
+ *
+ * Not transcribed from aiograpi — it drives SMS resend through a Bloks flow
+ * this module does not implement. The endpoint and payload follow the
+ * instagram-private-api lineage and are pending confirmation against a real
+ * account. The primary path does not depend on it: Instagram texts the first
+ * code together with the two_factor_required response.
+ */
+export async function sendTwoFactorLoginSms(params: {
+  username: string;
+  identifier: string;
+  context: IgRequestContext;
+}): Promise<{ identifier: string }> {
+  const { username, identifier, context } = params;
+
+  const payload = await igRequest(
+    {
+      path: "accounts/send_two_factor_login_sms/",
+      method: "POST",
+      skipDefaultData: true,
+      allowFailureBody: true,
+      data: {
+        two_factor_identifier: identifier,
+        username,
+        device_id: context.session.device.androidDeviceId,
+        guid: context.session.device.uuid,
+        _csrftoken: context.session.cookies.csrftoken ?? ""
+      }
+    },
+    context
+  );
+
+  if (asRecord(payload).status === "fail") {
+    throw mapIgError(failureStatus(payload) ?? 400, payload);
+  }
+
+  // Instagram may rotate the identifier when it issues a new SMS; the rotated
+  // value is the one the completion request has to use.
+  const rotated = parseTwoFactorInfo(payload);
+  return { identifier: rotated?.identifier ?? identifier };
+}
+
+export const __testing = {
+  loggedInUser,
+  parseTwoFactorInfo,
+  chooseVerificationMethod,
+  isWrongCodeBody,
+  harvestResponse
+};

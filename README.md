@@ -105,7 +105,8 @@ Instagramは接続元IPアドレスの変化を「怪しいログイン」とし
 
 `createInstagramSession` は以下の例外を投げることがあります:
 
-- 2段階認証が必要なのに `verificationCode` を渡していない場合、`code: "UNAUTHORIZED"` を持つ通常の `InstagramApiError`。ユーザーが受け取ったコードを渡して再度呼び出してください。
+- **認証アプリ(TOTP)の2段階認証**が必要なのに `verificationCode` を渡していない場合、`code: "TWO_FACTOR_REQUIRED"` を持つ通常の `InstagramApiError`。認証アプリのコードはいつでも生成できるので、ユーザーが受け取ったコードを `verificationCode` に渡して再度呼び出してください(インライン方式)。
+- **Instagramが強制するSMS認証**の場合、`TwoFactorSmsRequiredError`(`InstagramApiError` を継承、`code: "TWO_FACTOR_REQUIRED"`)。**2段階認証を設定していないアカウントでも、見慣れないログインに対して発行されます。** `.info`(識別子・マスク済み電話番号など)と `.session` を持つので、これらを `ChallengeStore` へ `context.kind = "two_factor"` で保存し、`sendTwoFactorSms`(SMSが届かないときの再送)→ `completeTwoFactorLogin` の順で完了させてください。最初のコードはログイン応答と同時にIGが送信します。
 - Instagram側が追加の本人確認を要求してきた場合、`ChallengeRequiredError`(`InstagramApiError` を継承)。`.challengePath` と `.session` を持っているので、この2つを(通常は `ChallengeStore` 経由で)保存し、パッケージ本体が提供する `inspectChallenge` → `sendChallengeCode` → `completeChallenge` の順で本人確認を進めてください。
 
 ```ts
@@ -137,6 +138,38 @@ const completion = await completeChallenge({
 
 await sessionStore.save("my-account-1", completion.session);
 ```
+
+強制SMS認証(`TwoFactorSmsRequiredError`)は同じ `ChallengeStore` を使い、`context.kind` で区別します:
+
+```ts
+import { sendTwoFactorSms, completeTwoFactorLogin, TWO_FACTOR_SENTINEL_PATH } from "hirogram-api";
+
+// TwoFactorSmsRequiredError を catch した後:
+const twoFactorId = await challengeStore.create({
+  accountKey: "my-account-1",
+  username: "the_instagram_username",
+  challengePath: TWO_FACTOR_SENTINEL_PATH, // 2FAレコードにIGのパスは無いので番兵値
+  session: error.session,
+  context: {
+    kind: "two_factor",
+    twoFactor: { identifier: error.info.identifier, obfuscatedPhone: error.info.obfuscatedPhone }
+  }
+});
+
+// SMSが数分待っても届かないときだけ再送(最初のコードはログイン時に送信済み)
+// await sendTwoFactorSms({ challengeStore, accountKey: "my-account-1", twoFactorId });
+
+const completion = await completeTwoFactorLogin({
+  challengeStore,
+  accountKey: "my-account-1",
+  twoFactorId,
+  code: "123456" // SMSに届いたコード
+});
+
+await sessionStore.save("my-account-1", completion.session);
+```
+
+> **注意:** SMS再送エンドポイントと `verification_method: "1"`(SMS)は aiograpi 由来ではなく、実アカウントでの確認が済んでいません。どちらも安全側に劣化します(再送は任意・method は失敗時に `"3"` へ一度フォールバック)。
 
 ## エラーハンドリング
 
